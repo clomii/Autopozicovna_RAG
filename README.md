@@ -4,6 +4,10 @@ Zadanie 3: vyhľadávanie a generovanie odpovedí nad 10 PDF a pôvodnou ontoló
 autopožičovne. Motor Rent je fiktívna požičovňa. Všetky ceny, pravidlá, osoby a
 záznamy sú výučbové.
 
+Projektová dokumentácia v konferenčnej šablóne IEEEtran obsahuje architektúru,
+vyhodnotenie a postup obhajoby. [PDF](docs/Motor_Rent_RAG.pdf) ·
+[Zdroj LaTeX](docs/Motor_Rent_RAG.tex)
+
 ## Spustenie
 
 1. Rozbaľ celý ZIP do zapisovateľného priečinka. Nainštaluj
@@ -53,7 +57,7 @@ samostatne. Pri nedostupnom generátore sa ukážu výňatky s jasným označen�
   a volanie lokálneho modelu.
 - **web/** a **app.py**: webové rozhranie a lokálne HTTP API.
 - **evaluation/questions.json**: 18 otázok s očakávanými zdrojmi a odpoveďami.
-- **evaluation/results.json**: namerané výsledky na lokálnych modeloch.
+- **evaluation/results.json** obsahuje výsledky pôvodného behu pred opravou správania pri otázke P10.
 - **docs/**: dokumentácia, obhajoba a manifest korpusu.
 - **vendor/**: oficiálny balík pypdf 6.21.4 pre offline inštaláciu (licencia je vo wheel súbore).
 
@@ -66,6 +70,8 @@ Po prvom spustení spusti z koreňa projektu v termináli:
 
 Bez parametra --generate sa vyhodnotí iba vyhľadávanie. Možno pridať
 --id K01 pre jednu otázku a --lexical pre vyhľadávanie bez embedding modelu.
+Parametre `--generate --id P10` overia lehotu odoslania faktúry a informáciu
+o chýbajúcej lehote doručenia.
 Výsledky generovania a čas sa môžu líšiť podľa zariadenia a verzií modelov.
 
 ## Obnova indexu a riešenie problémov

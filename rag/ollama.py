@@ -32,6 +32,13 @@ class Ollama:
         for name in (self.chat_model, self.embed_model):
             if not re.fullmatch(r"[A-Za-z0-9_.:/-]{1,120}", name) or "cloud" in name.lower():
                 raise ValueError("Použi názov stiahnutého lokálneho modelu bez cloudovej značky.")
+        self.keep_alive = os.getenv("RAG_OLLAMA_KEEP_ALIVE", "5m")
+        self.chat_options = {"temperature": 0, "seed": 42, "num_ctx": 4096, "num_predict": 340}
+        threads = int(os.getenv("RAG_OLLAMA_CHAT_THREADS", "0"))
+        if threads < 0:
+            raise ValueError("RAG_OLLAMA_CHAT_THREADS musí byť nezáporné celé číslo.")
+        if threads:
+            self.chat_options["num_thread"] = threads
         self.opener = build_opener(ProxyHandler({}), NoRedirect())
 
     def call(self, endpoint, payload=None, timeout=5):
@@ -63,19 +70,26 @@ class Ollama:
 
     def embed(self, texts):
         data = self.call("/api/embed", {
-            "model": self.embed_model, "input": texts, "truncate": False, "keep_alive": "5m",
+            "model": self.embed_model, "input": texts, "truncate": False, "keep_alive": self.keep_alive,
         }, timeout=180)
         result = data.get("embeddings")
         if not isinstance(result, list) or len(result) != len(texts):
             raise ModelError("Nesedí počet vektorov z Ollamy.")
         return result
 
+    def preload_models(self):
+        self.embed(["Prednačítanie modelu."])
+        self.call("/api/chat", {
+            "model": self.chat_model, "stream": False, "messages": [],
+            "keep_alive": self.keep_alive, "options": self.chat_options,
+        }, timeout=180)
+
     def answer(self, system, prompt, schema):
         body = {
             "model": self.chat_model, "stream": False, "think": False,
-            "format": schema, "keep_alive": "5m",
+            "format": schema, "keep_alive": self.keep_alive,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
-            "options": {"temperature": 0, "seed": 42, "num_ctx": 4096, "num_predict": 340},
+            "options": self.chat_options,
         }
         try:
             data = self.call("/api/chat", body, timeout=240)

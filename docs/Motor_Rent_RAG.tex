@@ -1,0 +1,252 @@
+\documentclass[a4paper,conference]{IEEEtran}
+
+\usepackage{iftex}
+\ifPDFTeX
+  \usepackage[utf8]{inputenc}
+  \usepackage[T1]{fontenc}
+  \input{glyphtounicode}
+  \pdfgentounicode=1
+\else
+  \usepackage{fontspec}
+  \setmainfont{texgyretermes-regular.otf}[
+    BoldFont=texgyretermes-bold.otf,
+    ItalicFont=texgyretermes-italic.otf,
+    BoldItalicFont=texgyretermes-bolditalic.otf
+  ]
+  \setmonofont{lmmono10-regular.otf}
+\fi
+\usepackage[slovak]{babel}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{tikz}
+\usepackage{balance}
+\usepackage[unicode,hidelinks]{hyperref}
+\usetikzlibrary{arrows.meta}
+\urlstyle{tt}
+
+\addto\captionsslovak{%
+  \renewcommand{\abstractname}{Abstrakt}%
+  \renewcommand{\IEEEkeywordsname}{Kľúčové slová}%
+  \renewcommand{\figurename}{Obr.}%
+  \renewcommand{\refname}{Literatúra}%
+}
+\hypersetup{
+  pdftitle={Motor Rent RAG: Webový asistent nad dokumentmi PDF a ontológiou OWL},
+  pdfauthor={Tomáš Nagy},
+  pdfsubject={Projektová dokumentácia k zadaniu 3},
+  pdfkeywords={RAG, OWL, BM25, Ollama, Azure}
+}
+
+\title{Motor Rent RAG\\\large Webový asistent nad dokumentmi PDF a ontológiou OWL}
+\author{\IEEEauthorblockN{Tomáš Nagy}
+        \IEEEauthorblockA{Projektová dokumentácia k zadaniu 3\\15. decembra 2026}}
+
+\begin{document}
+\maketitle
+\pagestyle{plain}
+\thispagestyle{plain}
+
+\begin{abstract}
+Motor Rent je webový asistent pre fiktívnu autopožičovňu, ktorý odpovedá po slovensky. Jeho znalostná báza pozostáva z desiatich dokumentov PDF a ontológie OWL z prvého zadania. Systém vytvorí 85 úryvkov, vyhľadá kontext kombináciou BM25 a vektorovej podobnosti a sformuluje odpoveď s odkazmi na strany PDF alebo entity OWL. V pôvodnej sade 18 otázok sa všetky požadované zdroje pre 15 doložených otázok našli medzi prvými troma výsledkami. Automatickou kontrolou odpovedí prešlo 14 z 15 doložených otázok a 2 z 3 otázok bez podkladu. Na Azure po optimalizácii odpovedala verejná aplikácia na dve kontrolné otázky za 51,30 a 52,72 sekundy. Dokumentácia opisuje architektúru, vyhodnotenie a spôsob reprodukcie.
+\end{abstract}
+
+\begin{IEEEkeywords}
+RAG, ontológia OWL, BM25, citovanie zdrojov, Ollama, Azure
+\end{IEEEkeywords}
+
+\section{Úvod}
+Asistent má odpovedať na otázky o cenách, vozidlách a prevádzkových pravidlách autopožičovne. Niektoré otázky vyžadujú spoločné použitie viacerých zdrojov. Denná cena konkrétneho auta je napríklad vlastnosťou jedinca v ontológii, kým výšku zálohy pre jeho triedu uvádza cenník PDF. Prístup RAG (\emph{retrieval-augmented generation}) spája generovanie textu s vyhľadaním kontextu v samostatnej znalostnej báze \cite{lewis}.
+
+Výsledkom zadania je lokálne spustiteľná aplikácia, ktorá prehľadáva desať dokumentov PDF aj ontológiu z prvého zadania. Web zobrazuje odpovede a ich podklady. Rovnaký softvér je nasadený aj na virtuálnom stroji Azure pre ukážku cez HTTPS. Projektové súbory a pôvodný protokol hodnotenia sú súčasťou repozitára \cite{projekt}.
+
+\section{Korpus a reprezentácia znalostí}
+\subsection{Dokumenty PDF}
+Korpus obsahuje desať fiktívnych prevádzkových dokumentov s textovou vrstvou. Každý má dve strany. Tabuľka~\ref{tab:korpus} uvádza témy podľa čísel súborov v priečinku \path{data/pdfs/}. Extrakciu textu zabezpečuje \texttt{pypdf} 6.21.4. Strany sa spracúvajú samostatne oknom 135 slov s prekrytím 25 slov. V tomto korpuse vznikol jeden úryvok na stranu. Metadáta úryvku obsahujú názov zdroja, súbor a číslo strany. Skeny vyžadujú vytvorenie textovej vrstvy pomocou OCR pred vložením do korpusu.
+
+\begin{table}[!t]
+\caption{Tematický prehľad desiatich dokumentov PDF}
+\label{tab:korpus}
+\centering
+\footnotesize
+\begin{tabularx}{\columnwidth}{@{}lX@{}}
+\toprule
+\textbf{PDF} & \textbf{Obsah} \\
+\midrule
+01 & Vytvorenie a úprava rezervácie \\
+02 & Podmienky, doklady a ďalší vodič \\
+03 & Denné sadzby, zálohy a ich uvoľnenie \\
+04 & Prevzatie, vrátenie vozidla a meškanie \\
+05 & Poistenie, balík Plus a poškodenie \\
+06 & Palivo, kilometrové limity a poplatky \\
+07 & Pobočky a jednosmerné vrátenie \\
+08 & Storno a predĺženie prenájmu \\
+09 & Cesta do zahraničia a príslušenstvo \\
+10 & Firemné rezervácie a fakturácia \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Ontológia OWL}
+Ontológia \path{autopozicovna_web_v1_4.owl} evidovaná v projekte ako výstup prvého zadania je uložená vo formáte OWL/XML. Kontrolný súčet súboru SHA-256 sa zhoduje s manifestom \path{docs/Ontologia_SHA256.txt}. Ontológia vymedzuje 36 tried, 10 objektových vlastností, 2 dátové vlastnosti a 16 pomenovaných jedincov. Triedy, vlastnosti a jedince zodpovedajú prvkom jazyka OWL 2 \cite{owl}.
+
+Pre vyhľadávanie sa vytvárajú textové záznamy s identifikátorom, názvom, typmi, atribútmi a väzbami. Parser počíta uzáver pomenovaných nadtried a vyhodnocuje vybrané ekvivalentné definície, napríklad intervaly cien a dĺžky nájmu. Hodnota 10 dní pri jedincovi \path{Prenajom_002} umožňuje odvodiť triedu strednodobého prenájmu. Výpočet pokrýva pravidlá implementované v \path{rag/owl.py}. Prehľad a záznamy entít tvoria 65 úryvkov. Spolu s 20 úryvkami PDF má index 85 jednotiek.
+
+\section{Metódy a implementácia}
+\subsection{Indexovanie a hybridné vyhľadávanie}
+Pri štarte sa z textu úryvkov vytvorí lexikálny index a pomocou \path{qwen3-embedding:0.6b} aj 1024-rozmerné vektory. Aplikácia ukladá vektory do \path{.cache/vectors.json}. Kľúč obsahuje podpis korpusu, názov a odtlačok modelu. Po zmene týchto údajov sa vektory prepočítajú.
+
+Lexikálna vetva používa BM25 s parametrami $k_1=1{,}2$ a $b=0{,}75$, normalizuje diakritiku a dopĺňa päťznakové prefixy dlhších slov ako pomôcku pri skloňovaní \cite{bm25}. Sémantická vetva vyhodnocuje kosínusovú podobnosť normalizovaných vektorov a zaraďuje zhody od hodnoty $0{,}50$. Obe poradia sa spoja metódou RRF (\emph{reciprocal rank fusion}) \cite{rrf}. Implementované skóre úryvku $d$ pri otázke $q$ má tvar
+\begin{equation}
+\begin{aligned}
+s(d,q)={}&\sum_{L\in\mathcal{L}(d,q)}\frac{1}{20+r_L(d)}\\
+          &+0{,}12\,I_{\mathrm{id}}(d,q)+0{,}20\,I_{\mathrm{int}}(d,q),
+\end{aligned}
+\label{eq:rrf}
+\end{equation}
+kde $\mathcal{L}(d,q)$ obsahuje poradia, v ktorých sa úryvok vyskytol, a $r_L(d)$ je jeho pozícia od jednotky. Indikátory $I_{\mathrm{id}}$ a $I_{\mathrm{int}}$ zvýhodňujú presnú zhodu identifikátora a triedu, ktorej interval spĺňa hodnota uvedená v otázke. Systém ponechá najviac päť rôznych strán alebo entít a do kontextu vyberie najviac tri. Tok údajov znázorňuje obr.~\ref{fig:tok}.
+
+\begin{figure}[!t]
+\centering
+\begin{tikzpicture}[
+  font=\footnotesize,
+  box/.style={draw=black!62, rounded corners=1.5pt, fill=blue!4,
+              align=center, inner xsep=4pt, inner ysep=3pt},
+  flow/.style={-{Stealth[length=2mm]}, draw=black!75, line width=0.5pt}
+]
+  \node[box,minimum width=30mm] (pdf) at (-1.82,0) {10 PDF / 20 strán};
+  \node[box,minimum width=30mm] (owl) at (1.82,0) {Ontológia OWL};
+  \node[box,minimum width=42mm] (idx) at (0,-0.83) {Index 85 úryvkov a vektorov};
+  \node[box] (q) at (-2.44,-1.67) {Otázka};
+  \node[box,minimum width=43mm] (r) at (0.67,-1.67) {BM25, kosínus a RRF};
+  \node[box,minimum width=43mm] (g) at (0.67,-2.51) {Kontext a Qwen3 4B};
+  \node[box,minimum width=43mm] (a) at (0.67,-3.35) {Odpoveď s citáciami};
+  \draw[flow] (pdf.south) -- (idx.north west);
+  \draw[flow] (owl.south) -- (idx.north east);
+  \draw[flow] (idx.south) -- (r.north -| idx.south);
+  \draw[flow] (q) -- (r);
+  \draw[flow] (r) -- (g);
+  \draw[flow] (g) -- (a);
+\end{tikzpicture}
+\caption{Spracovanie korpusu a cesta otázky k citovanej odpovedi.}
+\label{fig:tok}
+\end{figure}
+
+\subsection{Generovanie, citácie a rozhranie}
+Generátor Qwen3 4B s kvantizáciou \texttt{Q4\_K\_M} používa kontextové okno 4096 tokenov a limit 340 generovaných tokenov. Každá otázka má vlastný kontext s označenými výňatkami a pokynom odpovedať po slovensky z dostupných podkladov. Z textu každého úryvku sa do kontextu preberie najviac 1450 znakov. Model vracia objekt JSON s textom odpovede a identifikátormi použitých úryvkov \cite{ollama}. Aplikácia overí príslušnosť citácií k odovzdanému kontextu. Pri chýbajúcich podkladoch môže oznámiť nedostatok údajov. Pri nedostupnom modeli na tvorbu vektorov použije BM25 a pri nedostupnom generátore zobrazí výňatky.
+
+Web umožňuje voliť hybridné vyhľadávanie alebo BM25, rozsah PDF či OWL a zobrazenie samotných výňatkov. Citácia PDF otvorí konkrétnu stranu. Citácia OWL uvedie identifikátor entity a sprístupní pôvodný súbor. Stav znalostnej bázy sprístupňuje \texttt{/api/status}. Otázky prijíma \texttt{/api/ask}. Lokálne rozhranie v sekcii \emph{Zdroje} umožňuje preindexovať pridané dokumenty.
+
+\section{Vyhodnotenie}
+\subsection{Testovací súbor a kritériá}
+Sada \path{evaluation/questions.json} obsahuje desať otázok k PDF, tri k ontológii, dve kombinujúce oba typy zdrojov a tri bez požadovaného údaja v korpuse. Vyhľadávanie sa hodnotí podľa toho, či množina prvých výsledkov zahŕňa všetky očakávané zdroje. Pri doloženej odpovedi test vyžaduje správny typ výsledku, zhodu s faktickými kontrolnými výrazmi a úplnosť očakávaných citácií. Kontrolné výrazy sa vyhodnocujú nad textom po normalizácii diakritiky. Pri otázkach bez podkladu musí odpoveď označiť nedostatok údajov.
+
+\subsection{Výsledky pôvodného behu}
+Pôvodný report \path{evaluation/results.json} zaznamenáva prostredie Linux x86\_64, Python 3.12.14 a Ollamu 0.40.16 \cite{projekt}. Tabuľka~\ref{tab:hodnotenie} sumarizuje výsledky. Úplnosť v prvých troch výsledkoch bola dopočítaná zo zaznamenaných poradí. Samostatná kontrola aktuálneho BM25 na rovnakom korpuse opäť našla všetky požadované zdroje medzi prvými troma výsledkami pri 15 z 15 doložených otázok.
+
+\begin{table}[!t]
+\caption{Pôvodné testy pred spresnením otázky P10}
+\label{tab:hodnotenie}
+\centering
+\footnotesize
+\begin{tabularx}{\columnwidth}{@{}Xrr@{}}
+\toprule
+\textbf{Kritérium} & \textbf{BM25} & \textbf{Hybridný režim} \\
+\midrule
+Všetky zdroje v prvých 3 výsledkoch & 15/15 & 15/15 \\
+Odpoveď a požadované citácie & \multicolumn{1}{c}{--} & 14/15 \\
+Správne odmietnutie pri chýbajúcich údajoch & \multicolumn{1}{c}{--} & 2/3 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Odpoveď O02 uviedla správnu cenu a identifikátor pobočky. Kontrolný výraz vyžadoval slovný názov Košice centrum. Pri otázke N03 o diaľničnej známke aplikácia zobrazila výňatky a test očakával oznámenie o nedostatku údajov. Pôvodný test P10 kontroloval počet pracovných dní a citáciu. Ručná kontrola odhalila zámenu odoslania s doručením. Upravený systém z citovaného dokumentu vyberá lehotu odoslania do dvoch pracovných dní po podpísaní vratného protokolu a výslovne uvedie, že lehota doručenia v podklade chýba. Upravený test kontroluje oba údaje.
+
+\subsection{Merania verejného nasadenia}
+Časy v tabuľke~\ref{tab:azure} sú jednotlivé merania od odoslania otázky po prijatie celej odpovede cez HTTPS. Varianty používali rovnaký model a otázky. V stĺpci \emph{B4as po} je zapnuté prednačítanie modelov pri štarte aplikácie. Ollama ich po použití drží v pamäti 30 minút a na generovanie používa štyri vlákna. Stav načítania modelov bol overený po reštarte služieb.
+
+\begin{table}[!t]
+\caption{Odozva cez HTTPS v sekundách pri troch konfiguráciách Azure}
+\label{tab:azure}
+\centering
+\footnotesize
+\begin{tabularx}{\columnwidth}{@{}Xrrr@{}}
+\toprule
+\textbf{Otázka} & \textbf{B2as v2} & \textbf{B4as pred} & \textbf{B4as po} \\
+\midrule
+BMW, cena a záloha & 115,59 & 86,77 & \textbf{51,30} \\
+Balík Plus & 114,92 & 58,76 & \textbf{52,72} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Pri samostatnom meraní otázky BMW trvalo načítanie generátora za studena 33,68~s. Vyhodnotenie kontextu a generovanie spolu klesli z 56,54~s pri automatickom výbere vlákien na 51,13~s pri štyroch vláknach. Oba pokusy spracovali 1114 vstupných a vygenerovali 74 výstupných tokenov s rovnakou odpoveďou. Úspora pri prvej otázke zahŕňa najmä presun načítania na štart. Ide o časové pozorovania na konkrétnej VM a malej sade otázok.
+
+Po úprave prešli cez HTTPS tri funkčné kontroly. Otázka BMW vrátila 95~EUR za deň z OWL a zálohu 700~EUR z PDF~03, str.~1. Balík Plus vrátil 12~EUR za deň a spoluúčasť 200~EUR z PDF~05, str.~1. Otázka o faktúre správne rozlíšila lehotu odoslania a chýbajúcu lehotu doručenia a otvorila PDF~10 na str.~2.
+
+\clearpage
+\balance
+\section{Spustenie a obhajoba}
+\subsection{Lokálna prevádzka}
+Projekt vyžaduje Python 3.11 alebo novší a spustenú Ollamu. Pri prvej príprave modelov treba pripojenie na internet. Modely sa stiahnu týmito príkazmi.
+
+\begin{verbatim}
+ollama pull qwen3:4b-instruct-2507-q4_K_M
+ollama pull qwen3-embedding:0.6b
+\end{verbatim}
+
+Vo Windows sa spustí \texttt{Spustit\_Windows.bat}. Na Linuxe alebo macOS sa z koreňa projektu vykoná \texttt{bash spustit.sh}. Skript vytvorí virtuálne prostredie a nainštaluje pribalenú knižnicu \texttt{pypdf}. Aplikácia sa otvorí na adrese \url{http://127.0.0.1:8000/}. Po prvom načítaní sa skontroluje počet zdrojov a stav modelu v hlavičke aplikácie. Po stiahnutí modelov je možné pracovať bez pripojenia. Lokálna aplikácia komunikuje s Ollamou cez loopback na porte 11434.
+
+Na zopakovanie testu sa v koreni projektu aktivuje vytvorené virtuálne prostredie a vykoná sa príkaz
+\begin{verbatim}
+python evaluate.py --generate
+\end{verbatim}
+Parameter \texttt{--id P10} vyberie konkrétnu otázku a \texttt{--lexical} použije BM25. Po doplnení nového PDF sa v aplikácii použije funkcia preindexovania.
+
+\subsection{Nasadenie na Azure a priebeh ukážky}
+Verejná verzia beží na Ubuntu Server 24.04 LTS v regióne Poland Central na VM Standard B4as v2 so 4~vCPU a 16~GiB RAM. Caddy poskytuje HTTPS a sprostredkúva požiadavky aplikácii. Python aj Ollama komunikujú v rámci VM cez loopback. Verejný prístup je určený pre web a zdroje. Preindexovanie je dostupné pri lokálnej správe. Služba aplikácie pri štarte prednačíta modely cez Ollamu \cite{ollama}.
+
+Pred obhajobou treba spustiť VM v portáli Azure a počkať na pripravenosť aplikácie. Pri ukážke sa otvorí zoznam zdrojov, položí otázka o balíku Plus, overí sa jedinec \path{Prenajom_002} a otázkou o BMW sa ukáže kombinácia PDF a OWL. Citácie treba otvoriť priamo v rozhraní. Po ukážke sa VM vypne do stavu \emph{Stopped (deallocated)}. V tomto stave ostáva účtovaná pridelená úložná kapacita a statická IP \cite{azure,azureip}. \href{https://motorrent-rag-97b2a338.polandcentral.cloudapp.azure.com/}{Verejná ukážka Motor Rent RAG}.
+
+\section{Diskusia a záver}
+Korpus umožňuje overovať pravidlá z dokumentov aj fakty o jednotlivých vozidlách. Presné identifikátory a číselné hranice podporujú dohľadateľnosť. V oboch režimoch sa pri vybranej sade otázok našli požadované zdroje. Táto malá sada poskytuje základnú kontrolu konkrétneho korpusu. Členstvo identifikátorov v kontexte je možné overiť automaticky. Vecnú správnosť používateľ skontroluje otvorením citovaného podkladu. Pre širšie hodnotenie by bolo potrebné doplniť parafrázy, ďalšie hraničné prípady a opakované merania.
+
+Projekt dodáva lokálne spustiteľný RAG, webové rozhranie, fiktívny korpus a reprodukovateľné hodnotenie. Prevádzka na Azure poskytuje verejný prístup k tomu istému spracovaniu znalostí. Prednačítanie modelov skrátilo čas prvej kontrolnej odpovede a overenie potvrdilo správne údaje aj citácie na troch ukážkových otázkach.
+
+\begin{thebibliography}{00}
+\bibitem{lewis}
+P. Lewis a kol., ``Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks,'' \emph{Advances in Neural Information Processing Systems}, zv. 33, 2020.
+\href{https://proceedings.neurips.cc/paper/2020/hash/6b493230205f780e1bc26945df7481e5-Abstract.html}{NeurIPS}.
+
+\bibitem{projekt}
+clomii, \emph{Autopozicovna\_RAG}, zdrojový kód, korpus a pôvodné výsledky hodnotenia, 2026.
+\href{https://github.com/clomii/Autopozicovna_RAG/tree/42f61b5d354f715f2e077ea7cc2bfec9866666f2}{Repozitár, revízia \texttt{42f61b5}}.
+
+\bibitem{owl}
+W3C OWL Working Group, \emph{OWL 2 Web Ontology Language Document Overview}, 2. vyd., W3C Recommendation, 2012.
+\href{https://www.w3.org/TR/owl2-overview/}{W3C}.
+
+\bibitem{bm25}
+S. Robertson a H. Zaragoza, ``The Probabilistic Relevance Framework: BM25 and Beyond,'' \emph{Foundations and Trends in Information Retrieval}, zv. 3, č. 4, s. 333--389, 2009.
+\href{https://doi.org/10.1561/1500000019}{doi:10.1561/1500000019}.
+
+\bibitem{rrf}
+G. V. Cormack, C. L. A. Clarke a S. Büttcher, ``Reciprocal Rank Fusion Outperforms Condorcet and Individual Rank Learning Methods,'' \emph{Proceedings of ACM SIGIR}, s. 758--759, 2009.
+\href{https://doi.org/10.1145/1571941.1572114}{doi:10.1145/1571941.1572114}.
+
+\bibitem{ollama}
+Ollama, \emph{API Reference and Local FAQ}.
+\href{https://docs.ollama.com/api/chat}{Chat API},
+\href{https://docs.ollama.com/api/embed}{Embeddings API},
+\href{https://docs.ollama.com/faq#how-can-i-preload-a-model-into-ollama-to-get-faster-response-times}{prednačítanie modelov}.
+
+\bibitem{azure}
+Microsoft, \emph{States and billing status of Azure Virtual Machines}.
+\href{https://learn.microsoft.com/en-us/azure/virtual-machines/states-billing}{Microsoft Learn}.
+
+\bibitem{azureip}
+Microsoft, \emph{IP Address Pricing}.
+\href{https://azure.microsoft.com/en-us/pricing/details/ip-addresses/}{Microsoft Azure}.
+\end{thebibliography}
+
+\end{document}

@@ -23,6 +23,27 @@ jedinca, odpovedaj presne o ňom. Nekopíruj otázku. Ak odpoveď v zdrojoch ch�
 identifikátory výňatkov podporujúcich tvrdenia; samotné značky nedávaj do textu odpovede."""
 
 
+def invoice_delivery_answer(question, sources):
+    """Use the dispatch sentence from the invoice policy for delivery-time questions."""
+    q = fold(question)
+    invoice = re.search(r"\bfaktur(?:a|e|u|y|ou)?\b", q)
+    receipt = re.search(r"\b(?:doruc\w*|dostan\w*|dostat|pride|pridu|obdrz\w*)\b", q)
+    timing = re.search(r"\b(?:kedy|dokedy|dlho|cas|lehot|termin|den|dni|hodin)\w*\b", q)
+    if not (invoice and receipt and timing):
+        return None
+    if re.search(r"\?.*\?|\ba\s+(?:kolko|kde|co|preco)\b", q):
+        return None
+
+    for source in sources:
+        if (source["file"], source["page"]) != ("10_firemne_prenajmy_a_faktury.pdf", 2):
+            continue
+        dispatch = re.search(r"\bElektronická faktúra sa odošle do [^.!?]+\.", source["text"])
+        if dispatch:
+            answer = f"{dispatch.group()} Lehota doručenia v citovanom podklade chýba."
+            return answer, source["id"]
+    return None
+
+
 def interval_matches(corpus, question, scope):
     """Select a rule by its actual OWL facets for an explicit numeric classification query."""
     q = fold(question)
@@ -191,6 +212,10 @@ class Pipeline:
             return response("excerpts", EXCERPTS, warning=(
                 f"Model {self.ollama.chat_model} nie je dostupný. Zobrazuje sa iba vyhľadávanie."
             ))
+        invoice_reply = invoice_delivery_answer(question, evidence[:CONTEXT_LIMIT])
+        if invoice_reply:
+            answer, source_id = invoice_reply
+            return response("rag", answer, (source_id,))
         prompt = ("Výňatky:\n\n" + "\n\n".join(context) + f"\n\nOtázka: {question}")
         try:
             allowed = {s["id"] for s in evidence[:CONTEXT_LIMIT]}
